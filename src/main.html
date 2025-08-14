@@ -1,0 +1,803 @@
+
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Advanced React Todo App</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .todo-item {
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .todo-item:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 8px 25px rgba(0, 0, 0, 0.1);
+        }
+        .completed-todo {
+            opacity: 0.7;
+            text-decoration: line-through;
+        }
+        .slide-in {
+            animation: slideIn 0.4s ease-out;
+        }
+        .slide-out {
+            animation: slideOut 0.3s ease-in forwards;
+        }
+        @keyframes slideIn {
+            from { 
+                opacity: 0; 
+                transform: translateX(-20px) scale(0.95); 
+            }
+            to { 
+                opacity: 1; 
+                transform: translateX(0) scale(1); 
+            }
+        }
+        @keyframes slideOut {
+            to { 
+                opacity: 0; 
+                transform: translateX(20px) scale(0.95); 
+            }
+        }
+        .priority-indicator {
+            width: 4px;
+            height: 100%;
+            position: absolute;
+            left: 0;
+            top: 0;
+            border-radius: 0 4px 4px 0;
+        }
+        .priority-high { background: linear-gradient(135deg, #ef4444, #dc2626); }
+        .priority-medium { background: linear-gradient(135deg, #f59e0b, #d97706); }
+        .priority-low { background: linear-gradient(135deg, #10b981, #059669); }
+        .progress-ring {
+            transition: stroke-dashoffset 0.5s ease-in-out;
+        }
+        .category-chip {
+            background: linear-gradient(135deg, #8b5cf6, #7c3aed);
+        }
+        .search-highlight {
+            background-color: #fef3c7;
+            padding: 1px 2px;
+            border-radius: 2px;
+        }
+    </style>
+</head>
+<body class="bg-gradient-to-br from-indigo-50 via-white to-purple-50 min-h-screen">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useContext, createContext, useCallback, useMemo, memo, useRef, useReducer } = React;
+
+        // Todo Context
+        const TodoContext = createContext();
+
+        // Custom hook for local storage with error handling
+        const useLocalStorage = (key, initialValue) => {
+            const [storedValue, setStoredValue] = useState(() => {
+                try {
+                    const item = window.localStorage.getItem(key);
+                    return item ? JSON.parse(item) : initialValue;
+                } catch (error) {
+                    console.warn(`Error reading localStorage key "${key}":`, error);
+                    return initialValue;
+                }
+            });
+
+            const setValue = useCallback((value) => {
+                try {
+                    const valueToStore = value instanceof Function ? value(storedValue) : value;
+                    setStoredValue(valueToStore);
+                    window.localStorage.setItem(key, JSON.stringify(valueToStore));
+                } catch (error) {
+                    console.warn(`Error setting localStorage key "${key}":`, error);
+                }
+            }, [key, storedValue]);
+
+            return [storedValue, setValue];
+        };
+
+        // Custom hook for debounced values
+        const useDebounce = (value, delay) => {
+            const [debouncedValue, setDebouncedValue] = useState(value);
+
+            useEffect(() => {
+                const handler = setTimeout(() => {
+                    setDebouncedValue(value);
+                }, delay);
+
+                return () => {
+                    clearTimeout(handler);
+                };
+            }, [value, delay]);
+
+            return debouncedValue;
+        };
+
+        // Todo reducer for complex state management
+        const todoReducer = (state, action) => {
+            switch (action.type) {
+                case 'ADD_TODO':
+                    return [action.payload, ...state];
+                case 'TOGGLE_TODO':
+                    return state.map(todo =>
+                        todo.id === action.payload
+                            ? { ...todo, completed: !todo.completed, completedAt: !todo.completed ? new Date().toISOString() : null }
+                            : todo
+                    );
+                case 'DELETE_TODO':
+                    return state.filter(todo => todo.id !== action.payload);
+                case 'EDIT_TODO':
+                    return state.map(todo =>
+                        todo.id === action.payload.id
+                            ? { ...todo, text: action.payload.text, editedAt: new Date().toISOString() }
+                            : todo
+                    );
+                case 'CLEAR_COMPLETED':
+                    return state.filter(todo => !todo.completed);
+                case 'SET_TODOS':
+                    return action.payload;
+                case 'BULK_TOGGLE':
+                    const allCompleted = state.every(todo => todo.completed);
+                    return state.map(todo => ({ 
+                        ...todo, 
+                        completed: !allCompleted,
+                        completedAt: !allCompleted ? new Date().toISOString() : null
+                    }));
+                default:
+                    return state;
+            }
+        };
+
+        // Advanced custom hook for todo management
+        const useTodos = () => {
+            const [storedTodos, setStoredTodos] = useLocalStorage('advanced-todos', []);
+            const [todos, dispatch] = useReducer(todoReducer, storedTodos);
+            const [filter, setFilter] = useState('all');
+            const [searchTerm, setSearchTerm] = useState('');
+            const [sortBy, setSortBy] = useState('created');
+            const [selectedCategory, setSelectedCategory] = useState('all');
+
+            const debouncedSearchTerm = useDebounce(searchTerm, 300);
+
+            // Sync with localStorage
+            useEffect(() => {
+                setStoredTodos(todos);
+            }, [todos, setStoredTodos]);
+
+            // Initialize from localStorage
+            useEffect(() => {
+                if (storedTodos.length > 0) {
+                    dispatch({ type: 'SET_TODOS', payload: storedTodos });
+                }
+            }, []);
+
+            const addTodo = useCallback((text, priority = 'medium', category = 'general') => {
+                const newTodo = {
+                    id: Date.now() + Math.random(),
+                    text: text.trim(),
+                    completed: false,
+                    priority,
+                    category,
+                    createdAt: new Date().toISOString(),
+                    editedAt: null,
+                    completedAt: null,
+                };
+                dispatch({ type: 'ADD_TODO', payload: newTodo });
+            }, []);
+
+            const toggleTodo = useCallback((id) => {
+                dispatch({ type: 'TOGGLE_TODO', payload: id });
+            }, []);
+
+            const deleteTodo = useCallback((id) => {
+                dispatch({ type: 'DELETE_TODO', payload: id });
+            }, []);
+
+            const editTodo = useCallback((id, newText) => {
+                dispatch({ type: 'EDIT_TODO', payload: { id, text: newText.trim() } });
+            }, []);
+
+            const clearCompleted = useCallback(() => {
+                dispatch({ type: 'CLEAR_COMPLETED' });
+            }, []);
+
+            const bulkToggle = useCallback(() => {
+                dispatch({ type: 'BULK_TOGGLE' });
+            }, []);
+
+            // Advanced filtering and sorting with memoization
+            const filteredAndSortedTodos = useMemo(() => {
+                let filtered = todos.filter(todo => {
+                    const matchesSearch = todo.text.toLowerCase().includes(debouncedSearchTerm.toLowerCase());
+                    const matchesFilter = 
+                        filter === 'all' ||
+                        (filter === 'active' && !todo.completed) ||
+                        (filter === 'completed' && todo.completed);
+                    const matchesCategory = selectedCategory === 'all' || todo.category === selectedCategory;
+                    return matchesSearch && matchesFilter && matchesCategory;
+                });
+
+                // Sort todos
+                filtered.sort((a, b) => {
+                    switch (sortBy) {
+                        case 'priority':
+                            const priorityOrder = { high: 3, medium: 2, low: 1 };
+                            return priorityOrder[b.priority] - priorityOrder[a.priority];
+                        case 'alphabetical':
+                            return a.text.localeCompare(b.text);
+                        case 'completed':
+                            return a.completed - b.completed;
+                        case 'created':
+                        default:
+                            return new Date(b.createdAt) - new Date(a.createdAt);
+                    }
+                });
+
+                return filtered;
+            }, [todos, filter, debouncedSearchTerm, selectedCategory, sortBy]);
+
+            // Advanced statistics
+            const stats = useMemo(() => {
+                const total = todos.length;
+                const completed = todos.filter(t => t.completed).length;
+                const active = total - completed;
+                const byPriority = todos.reduce((acc, todo) => {
+                    acc[todo.priority] = (acc[todo.priority] || 0) + 1;
+                    return acc;
+                }, {});
+                const byCategory = todos.reduce((acc, todo) => {
+                    acc[todo.category] = (acc[todo.category] || 0) + 1;
+                    return acc;
+                }, {});
+                const completionRate = total > 0 ? (completed / total) * 100 : 0;
+                
+                return {
+                    total,
+                    completed,
+                    active,
+                    completionRate,
+                    byPriority,
+                    byCategory,
+                    categories: Object.keys(byCategory),
+                };
+            }, [todos]);
+
+            return {
+                todos: filteredAndSortedTodos,
+                allTodos: todos,
+                filter,
+                setFilter,
+                searchTerm,
+                setSearchTerm,
+                sortBy,
+                setSortBy,
+                selectedCategory,
+                setSelectedCategory,
+                addTodo,
+                toggleTodo,
+                deleteTodo,
+                editTodo,
+                clearCompleted,
+                bulkToggle,
+                stats,
+            };
+        };
+
+        // Context Provider
+        const TodoProvider = ({ children }) => {
+            const todoState = useTodos();
+            return (
+                <TodoContext.Provider value={todoState}>
+                    {children}
+                </TodoContext.Provider>
+            );
+        };
+
+        // Highlight search terms in text
+        const HighlightText = memo(({ text, searchTerm }) => {
+            if (!searchTerm) return text;
+            
+            const parts = text.split(new RegExp(`(${searchTerm})`, 'gi'));
+            return parts.map((part, index) => 
+                part.toLowerCase() === searchTerm.toLowerCase() ? 
+                    <span key={index} className="search-highlight">{part}</span> : part
+            );
+        });
+
+        // Optimized Todo Item Component
+        const TodoItem = memo(({ todo, index }) => {
+            const { toggleTodo, deleteTodo, editTodo, searchTerm } = useContext(TodoContext);
+            const [isEditing, setIsEditing] = useState(false);
+            const [editText, setEditText] = useState(todo.text);
+            const [isDeleting, setIsDeleting] = useState(false);
+            const editInputRef = useRef(null);
+
+            useEffect(() => {
+                if (isEditing && editInputRef.current) {
+                    editInputRef.current.focus();
+                    editInputRef.current.select();
+                }
+            }, [isEditing]);
+
+            const handleEdit = useCallback(() => {
+                if (editText.trim() && editText.trim() !== todo.text) {
+                    editTodo(todo.id, editText);
+                }
+                setIsEditing(false);
+                setEditText(todo.text);
+            }, [editText, editTodo, todo.id, todo.text]);
+
+            const handleDelete = useCallback(() => {
+                setIsDeleting(true);
+                setTimeout(() => deleteTodo(todo.id), 300);
+            }, [deleteTodo, todo.id]);
+
+            const handleKeyPress = useCallback((e) => {
+                if (e.key === 'Enter') {
+                    handleEdit();
+                } else if (e.key === 'Escape') {
+                    setEditText(todo.text);
+                    setIsEditing(false);
+                }
+            }, [handleEdit, todo.text]);
+
+            const priorityColors = {
+                high: 'border-red-200 bg-red-50',
+                medium: 'border-yellow-200 bg-yellow-50',
+                low: 'border-green-200 bg-green-50'
+            };
+
+            const priorityIcons = {
+                high: '🔴',
+                medium: '🟡',
+                low: '🟢'
+            };
+
+            const categoryColors = {
+                work: 'bg-blue-100 text-blue-800',
+                personal: 'bg-purple-100 text-purple-800',
+                shopping: 'bg-green-100 text-green-800',
+                health: 'bg-red-100 text-red-800',
+                general: 'bg-gray-100 text-gray-800'
+            };
+
+            return (
+                <div 
+                    className={`todo-item relative ${isDeleting ? 'slide-out' : 'slide-in'} bg-white rounded-xl p-4 mb-3 shadow-sm border-2 ${priorityColors[todo.priority]} transition-all duration-300`}
+                    style={{ animationDelay: `${index * 50}ms` }}
+                >
+                    <div className={`priority-indicator priority-${todo.priority}`}></div>
+                    
+                    <div className="flex items-start justify-between">
+                        <div className="flex items-start flex-1 min-w-0">
+                            <input
+                                type="checkbox"
+                                checked={todo.completed}
+                                onChange={() => toggleTodo(todo.id)}
+                                className="mt-1 mr-3 h-5 w-5 text-indigo-600 rounded focus:ring-indigo-500 flex-shrink-0"
+                            />
+                            
+                            <div className="flex-1 min-w-0">
+                                {isEditing ? (
+                                    <input
+                                        ref={editInputRef}
+                                        type="text"
+                                        value={editText}
+                                        onChange={(e) => setEditText(e.target.value)}
+                                        onBlur={handleEdit}
+                                        onKeyDown={handleKeyPress}
+                                        className="w-full px-3 py-2 border border-indigo-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                                    />
+                                ) : (
+                                    <div
+                                        className={`cursor-pointer ${todo.completed ? 'completed-todo' : ''}`}
+                                        onDoubleClick={() => setIsEditing(true)}
+                                    >
+                                        <div className="font-medium text-gray-900 break-words">
+                                            <HighlightText text={todo.text} searchTerm={searchTerm} />
+                                        </div>
+                                        <div className="flex items-center mt-2 space-x-2">
+                                            <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${categoryColors[todo.category] || categoryColors.general}`}>
+                                                {todo.category}
+                                            </span>
+                                            <span className="text-xs text-gray-500">
+                                                {priorityIcons[todo.priority]} {todo.priority}
+                                            </span>
+                                            <span className="text-xs text-gray-400">
+                                                {new Date(todo.createdAt).toLocaleDateString()}
+                                            </span>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                        
+                        <div className="flex items-center space-x-1 ml-4 flex-shrink-0">
+                            <button
+                                onClick={() => setIsEditing(true)}
+                                className="p-2 text-blue-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
+                                title="Edit todo"
+                            >
+                                ✏️
+                            </button>
+                            <button
+                                onClick={handleDelete}
+                                className="p-2 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
+                                title="Delete todo"
+                            >
+                                🗑️
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            );
+        });
+
+        // Advanced Add Todo Form
+        const AddTodoForm = () => {
+            const { addTodo, stats } = useContext(TodoContext);
+            const [text, setText] = useState('');
+            const [priority, setPriority] = useState('medium');
+            const [category, setCategory] = useState('general');
+            const [showAdvanced, setShowAdvanced] = useState(false);
+
+            const categories = ['general', 'work', 'personal', 'shopping', 'health'];
+
+            const handleSubmit = useCallback((e) => {
+                e.preventDefault();
+                if (text.trim()) {
+                    addTodo(text, priority, category);
+                    setText('');
+                    setPriority('medium');
+                    setCategory('general');
+                }
+            }, [text, priority, category, addTodo]);
+
+            return (
+                <form onSubmit={handleSubmit} className="bg-white rounded-xl p-6 shadow-lg mb-6 border border-gray-100">
+                    <div className="space-y-4">
+                        <div className="flex space-x-4">
+                            <input
+                                type="text"
+                                value={text}
+                                onChange={(e) => setText(e.target.value)}
+                                placeholder="What needs to be done?"
+                                className="flex-1 px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-lg"
+                                maxLength={200}
+                            />
+                            <button
+                                type="button"
+                                onClick={() => setShowAdvanced(!showAdvanced)}
+                                className="px-4 py-3 text-gray-500 hover:text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
+                                title="Advanced options"
+                            >
+                                ⚙️
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={!text.trim()}
+                                className="px-6 py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium"
+                            >
+                                Add Todo
+                            </button>
+                        </div>
+                        
+                        {showAdvanced && (
+                            <div className="flex space-x-4 pt-4 border-t border-gray-100">
+                                <div className="flex-1">
+                                    <label className="block text-sm font-medium text-gray-700 mb-2">Priority</label>
+                                    <select
+                                        value={priority}
+                                        onChange={(e) => setPriority(e.target.value)}
+                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    >
+                                        <option value="low">🟢 Low Priority</option>
+                                        <option value="medium">🟡 Medium Priority</option>
+                                        <option value="high">🔴 High Priority</option>
+                                    </select>
+                                </div>
+                                <div className="flex-1">
+                                    <label className="block text-sm font-medium text-gray-700 mb-2">Category</label>
+                                    <select
+                                        value={category}
+                                        onChange={(e) => setCategory(e.target.value)}
+                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    >
+                                        {categories.map(cat => (
+                                            <option key={cat} value={cat}>
+                                                {cat.charAt(0).toUpperCase() + cat.slice(1)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+                        )}
+                        
+                        <div className="text-sm text-gray-500">
+                            {text.length}/200 characters • Double-click any todo to edit
+                        </div>
+                    </div>
+                </form>
+            );
+        };
+
+        // Advanced Filter Controls
+        const FilterControls = () => {
+            const { 
+                filter, setFilter, searchTerm, setSearchTerm, sortBy, setSortBy,
+                selectedCategory, setSelectedCategory, clearCompleted, bulkToggle, stats 
+            } = useContext(TodoContext);
+
+            const filterOptions = [
+                { key: 'all', label: 'All Tasks', count: stats.total, icon: '📋' },
+                { key: 'active', label: 'Active', count: stats.active, icon: '⏳' },
+                { key: 'completed', label: 'Completed', count: stats.completed, icon: '✅' },
+            ];
+
+            const sortOptions = [
+                { key: 'created', label: 'Date Created' },
+                { key: 'priority', label: 'Priority' },
+                { key: 'alphabetical', label: 'Alphabetical' },
+                { key: 'completed', label: 'Completion Status' },
+            ];
+
+            return (
+                <div className="bg-white rounded-xl p-6 shadow-lg mb-6 border border-gray-100">
+                    <div className="space-y-4">
+                        {/* Search */}
+                        <div className="relative">
+                            <input
+                                type="text"
+                                value={searchTerm}
+                                onChange={(e) => setSearchTerm(e.target.value)}
+                                placeholder="Search todos..."
+                                className="w-full px-4 py-3 pl-10 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                            />
+                            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                                <span className="text-gray-400">🔍</span>
+                            </div>
+                        </div>
+
+                        {/* Filters and Controls */}
+                        <div className="flex flex-wrap items-center justify-between gap-4">
+                            <div className="flex flex-wrap gap-2">
+                                {filterOptions.map(({ key, label, count, icon }) => (
+                                    <button
+                                        key={key}
+                                        onClick={() => setFilter(key)}
+                                        className={`px-4 py-2 rounded-lg transition-all font-medium ${
+                                            filter === key
+                                                ? 'bg-indigo-600 text-white shadow-md'
+                                                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                                        }`}
+                                    >
+                                        {icon} {label} ({count})
+                                    </button>
+                                ))}
+                            </div>
+
+                            <div className="flex items-center space-x-2">
+                                {stats.total > 0 && (
+                                    <button
+                                        onClick={bulkToggle}
+                                        className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors font-medium"
+                                        title="Toggle all todos"
+                                    >
+                                        Toggle All
+                                    </button>
+                                )}
+                                {stats.completed > 0 && (
+                                    <button
+                                        onClick={clearCompleted}
+                                        className="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600 transition-colors font-medium"
+                                    >
+                                        Clear Completed ({stats.completed})
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* Sort and Category */}
+                        <div className="flex flex-wrap items-center gap-4">
+                            <div className="flex items-center space-x-2">
+                                <label className="text-sm font-medium text-gray-700">Sort by:</label>
+                                <select
+                                    value={sortBy}
+                                    onChange={(e) => setSortBy(e.target.value)}
+                                    className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                >
+                                    {sortOptions.map(({ key, label }) => (
+                                        <option key={key} value={key}>{label}</option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div className="flex items-center space-x-2">
+                                <label className="text-sm font-medium text-gray-700">Category:</label>
+                                <select
+                                    value={selectedCategory}
+                                    onChange={(e) => setSelectedCategory(e.target.value)}
+                                    className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                >
+                                    <option value="all">All Categories</option>
+                                    {stats.categories.map(category => (
+                                        <option key={category} value={category}>
+                                            {category.charAt(0).toUpperCase() + category.slice(1)} ({stats.byCategory[category]})
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Advanced Statistics Dashboard
+        const TodoStats = () => {
+            const { stats } = useContext(TodoContext);
+            const circumference = 2 * Math.PI * 45;
+            const strokeDashoffset = circumference - (stats.completionRate / 100) * circumference;
+
+            return (
+                <div className="bg-white rounded-xl p-6 shadow-lg mb-6 border border-gray-100">
+                    <h3 className="text-xl font-bold text-gray-800 mb-6 flex items-center">
+                        📊 Dashboard & Analytics
+                    </h3>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-6">
+                        <div className="text-center p-4 bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg">
+                            <div className="text-3xl font-bold text-blue-600">{stats.total}</div>
+                            <div className="text-sm text-blue-700 font-medium">Total Tasks</div>
+                        </div>
+                        <div className="text-center p-4 bg-gradient-to-br from-green-50 to-green-100 rounded-lg">
+                            <div className="text-3xl font-bold text-green-600">{stats.completed}</div>
+                            <div className="text-sm text-green-700 font-medium">Completed</div>
+                        </div>
+                        <div className="text-center p-4 bg-gradient-to-br from-orange-50 to-orange-100 rounded-lg">
+                            <div className="text-3xl font-bold text-orange-600">{stats.active}</div>
+                            <div className="text-sm text-orange-700 font-medium">Active</div>
+                        </div>
+                        <div className="text-center p-4 bg-gradient-to-br from-purple-50 to-purple-100 rounded-lg">
+                            <div className="text-3xl font-bold text-purple-600">{Math.round(stats.completionRate)}%</div>
+                            <div className="text-sm text-purple-700 font-medium">Complete</div>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        {/* Progress Ring */}
+                        <div className="flex items-center justify-center">
+                            <div className="relative">
+                                <svg className="w-32 h-32 transform -rotate-90">
+                                    <circle
+                                        cx="64"
+                                        cy="64"
+                                        r="45"
+                                        stroke="currentColor"
+                                        strokeWidth="8"
+                                        fill="transparent"
+                                        className="text-gray-200"
+                                    />
+                                    <circle
+                                        cx="64"
+                                        cy="64"
+                                        r="45"
+                                        stroke="currentColor"
+                                        strokeWidth="8"
+                                        fill="transparent"
+                                        strokeDasharray={circumference}
+                                        strokeDashoffset={strokeDashoffset}
+                                        className="text-indigo-600 progress-ring"
+                                    />
+                                </svg>
+                                <div className="absolute inset-0 flex items-center justify-center">
+                                    <span className="text-2xl font-bold text-gray-800">
+                                        {Math.round(stats.completionRate)}%
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Priority and Category Breakdown */}
+                        <div className="space-y-4">
+                            <div>
+                                <h4 className="font-semibold text-gray-700 mb-2">By Priority</h4>
+                                <div className="space-y-2">
+                                    {Object.entries(stats.byPriority).map(([priority, count]) => (
+                                        <div key={priority} className="flex items-center justify-between">
+                                            <span className="text-sm text-gray-600 capitalize">
+                                                {priority === 'high' ? '🔴' : priority === 'medium' ? '🟡' : '🟢'} {priority}
+                                            </span>
+                                            <span className="font-medium">{count}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                            
+                            <div>
+                                <h4 className="font-semibold text-gray-700 mb-2">By Category</h4>
+                                <div className="space-y-2">
+                                    {Object.entries(stats.byCategory).map(([category, count]) => (
+                                        <div key={category} className="flex items-center justify-between">
+                                            <span className="text-sm text-gray-600 capitalize">{category}</span>
+                                            <span className="font-medium">{count}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Todo List Component
+        const TodoList = () => {
+            const { todos } = useContext(TodoContext);
+
+            if (todos.length === 0) {
+                return (
+                    <div className="bg-white rounded-xl p-12 shadow-lg text-center border border-gray-100">
+                        <div className="text-8xl mb-6">📝</div>
+                        <h3 className="text-2xl font-bold text-gray-700 mb-4">No todos found</h3>
+                        <p className="text-gray-500 text-lg">
+                            Add a new todo above or adjust your search filters
+                        </p>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="space-y-2">
+                    {todos.map((todo, index) => (
+                        <TodoItem key={todo.id} todo={todo} index={index} />
+                    ))}
+                </div>
+            );
+        };
+
+        // Main App Component
+        const TodoApp = () => {
+            return (
+                <TodoProvider>
+                    <div className="container mx-auto px-4 py-8 max-w-6xl">
+                        <header className="text-center mb-12">
+                            <h1 className="text-5xl font-bold bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent mb-4">
+                                🚀 Advanced React Todo App
+                            </h1>
+                            <p className="text-xl text-gray-600 max-w-2xl mx-auto">
+                                A feature-rich todo application showcasing React hooks, context API, 
+                                performance optimizations, and modern UI/UX patterns
+                            </p>
+                        </header>
+
+                        <AddTodoForm />
+                        <TodoStats />
+                        <FilterControls />
+                        <TodoList />
+
+                        <footer className="mt-16 text-center text-gray-500">
+                            <div className="bg-white rounded-xl p-6 shadow-lg border border-gray-100">
+                                <h4 className="font-semibold mb-2">🛠️ Technical Features</h4>
+                                <p className="text-sm">
+                                    Custom Hooks • Context API • useReducer • Performance Optimizations • 
+                                    Local Storage • Debounced Search • Memoization • Advanced Filtering & Sorting
+                                </p>
+                            </div>
+                        </footer>
+                    </div>
+                </TodoProvider>
+            );
+        };
+
+        // Render the app
+        ReactDOM.render(<TodoApp />, document.getElementById('root'));
+    </script>
+<script>(function(){function c(){var b=a.contentDocument||a.contentWindow.document;if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'96df1b50276e25c5',t:'MTc1NDk5MjYyNy4wMDAwMDA='};var a=document.createElement('script');a.nonce='';a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</html>
